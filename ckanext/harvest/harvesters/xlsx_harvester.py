@@ -21,6 +21,11 @@ from ckan.views.user import login
 
 from ckanext.harvest.model import HarvestObject, HarvestGatherError
 from .base import HarvesterBase
+from .lifecycle import (
+    STATUS_SIN_MANTENIMIENTO,
+    apply_lifecycle_fields,
+    is_source_withdrawn,
+)
 
 log = logging.getLogger(__name__)
 
@@ -426,6 +431,19 @@ class XLSXHarvester(HarvesterBase):
             )
             return []
 
+        # Campos de ciclo de vida: los calcula el plugin dgobar_data_lifecycle.
+        # Se quitan de la fila ANTES de serializarla para que no participen de
+        # la comparación de contenido en import_stage. De dataset_status solo
+        # se conserva la marca de sin mantenimiento del nodo.
+        for row in ds_rows:
+            row.pop("dataset_modified", None)
+            if is_source_withdrawn({"dataset_status": row.get("dataset_status")}):
+                row["dataset_status"] = STATUS_SIN_MANTENIMIENTO
+            else:
+                row.pop("dataset_status", None)
+        for d in dist_rows:
+            d.pop("last_modified", None)
+
         # Agrupar distribuciones por dataset_identifier (FK)
         dist_by_dataset = {}
         for d in dist_rows:
@@ -686,7 +704,8 @@ class XLSXHarvester(HarvesterBase):
         Aplica transformaciones de dominio al package_dict para alinearlo con el perfil V2.
 
         Transformaciones en orden:
-        - dataset_status: asigna "Completed" (ADMS) si está vacío.
+        - dataset_status / dataset_modified / last_modified de recursos: ver
+          lifecycle.apply_lifecycle_fields (se aplica al final).
         - dataset_hvdCategory: asigna "no aplica" si está vacío.
         - spatial: si el valor no es GeoJSON válido, intenta interpretar los candidatos como
           códigos de provincia y los traduce a URIs vía province_codes; deja spatial_uri con
@@ -698,21 +717,11 @@ class XLSXHarvester(HarvesterBase):
           asigna ["Sin tema"] si el resultado es vacío.
         - dataset_theme: se resuelve por id (UUID5 ya generado) contra el mapping
           package_temas; asigna ["Sin tema específico"] si no hay match o mapea a vacío.
-        - dataset_issued / dataset_modified: si están vacíos, los toma de metadata_created /
-          metadata_modified del paquete existente en CKAN.
         - dataset_language: asigna siempre la URI del español (EU Publications Office).
         - resources: por cada distribución, rellena con "" los campos opcionales faltantes
           (character_set, scale, projection, iso19115_url, wfs_url) y calcula category
           mapeando el format contra category_formats.
         """
-
-        # 2. dataset_status → solo se agrega si falta
-        if not package_dict.get("dataset_status"):
-            title = package_dict.get("title", "")
-            if "discontinuad" in title.lower():
-                package_dict["dataset_status"] = "http://purl.org/adms/status/Withdrawn"
-            else:
-                package_dict["dataset_status"] = "http://purl.org/adms/status/Completed"
 
         # 3. dataset_hvdCategory → solo se agrega si falta
         if not package_dict.get("dataset_hvdCategory"):
@@ -865,6 +874,10 @@ class XLSXHarvester(HarvesterBase):
                      if resource_format in v),
                     "other"
                 )
+
+        # 11. Ciclo de vida: dataset_status, dataset_modified y last_modified de
+        # recursos (requiere el id del dataset y de los recursos ya resueltos)
+        apply_lifecycle_fields(package_dict, harvest_object)
 
         return package_dict
 

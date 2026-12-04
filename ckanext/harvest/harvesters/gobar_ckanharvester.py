@@ -11,6 +11,7 @@ from ckan import model
 from ckanext.harvest.model import HarvestObject
 
 from .ckanharvester import CKANHarvester
+from .lifecycle import apply_lifecycle_fields
 
 log = logging.getLogger(__name__)
 
@@ -230,10 +231,8 @@ class GobArCKANHarvester(CKANHarvester):
            temporal_start para que el campo siempre tenga un valor de cierre.
 
         7. Defaults de campos opcionales:
-           - dataset_status: 'Completed' (ADMS) si está vacío
            - dataset_hvdCategory: 'no aplica' si está vacío
-           - dataset_issued / dataset_modified: fallback a metadata_created /
-             metadata_modified del paquete CKAN si están vacíos
+           - dataset_issued: fallback a metadata_created si está vacío
            - dataset_language: siempre se sobreescribe con la URI del español
              (EU Publications Office), independientemente del valor remoto
            - dataset_theme: se resuelve por pkg_id (UUID5 ya generado) contra el
@@ -257,6 +256,11 @@ class GobArCKANHarvester(CKANHarvester):
            'original_identifier'. Luego cada recurso pasa por modify_resource_dict
            para su limpieza y normalización final.
 
+        10. Ciclo de vida (lifecycle.apply_lifecycle_fields):
+           dataset_modified y last_modified de recursos nunca se toman de la
+           fuente; dataset_status solo si el nodo marcó sin mantenimiento.
+           En datasets existentes se preservan los valores de nuestro CKAN.
+
         Retorna el package_dict modificado.
         """
 
@@ -274,8 +278,6 @@ class GobArCKANHarvester(CKANHarvester):
         EXTRAS_TO_FIELDS = {
             'accrualPeriodicity': 'dataset_accrualPeriodicity',
             'superTheme':         'dataset_superTheme',
-            'modified':           'dataset_modified',
-            'Modificado':         'dataset_modified',
             'Publicado':          'dataset_issued',
             'spatial':            'spatial',
             'language':           'dataset_language',
@@ -377,20 +379,12 @@ class GobArCKANHarvester(CKANHarvester):
                     package_dict['temporal_end'] = temporal_start
 
         # 7. Defaults de campos opcionales
-        if not package_dict.get('dataset_status'):
-            title = package_dict.get('title', '')
-            if 'discontinuad' in title.lower():
-                package_dict['dataset_status'] = 'http://purl.org/adms/status/Withdrawn'
-            else:
-                package_dict['dataset_status'] = 'http://purl.org/adms/status/Completed'
-
+        # (dataset_status se resuelve en el paso 10, ciclo de vida)
         if not package_dict.get('dataset_hvdCategory'):
             package_dict['dataset_hvdCategory'] = 'no aplica'
 
         if not package_dict.get('dataset_issued'):
             package_dict['dataset_issued'] = package_dict.get('metadata_created', '')
-        if not package_dict.get('dataset_modified'):
-            package_dict['dataset_modified'] = package_dict.get('metadata_modified', '')
 
         package_dict['dataset_language'] = (
             'http://publications.europa.eu/resource/authority/language/SPA'
@@ -442,6 +436,10 @@ class GobArCKANHarvester(CKANHarvester):
             for resource in package_dict.get('resources', [])
         ]
 
+        # 10. Ciclo de vida: dataset_status, dataset_modified y last_modified
+        # de recursos (requiere los UUID5 ya resueltos)
+        apply_lifecycle_fields(package_dict, harvest_object)
+
         return package_dict
 
     # ---------------------------------------------------- modify_resource_dict --
@@ -461,7 +459,7 @@ class GobArCKANHarvester(CKANHarvester):
         - id: UUID5 ya asignado por modify_package_dict
         - name, url, description, format: campos core de CKAN
         - mimetype: se toma de 'mimetype' o 'mediaType' (compatibilidad DCAT)
-        - last_modified: se toma de 'modified' o 'last_modified'
+        - last_modified: NO se toma de la fuente (lo calcula el cron del ciclo de vida)
         - created: se toma de 'created' o 'issued'
         - original_identifier: UUID remoto guardado para trazabilidad
 
@@ -494,7 +492,6 @@ class GobArCKANHarvester(CKANHarvester):
             'projection':          '',
             'iso19115_url':        '',
             'wfs_url':             '',
-            'last_modified':       resource.get('modified', '') or resource.get('last_modified', ''),
             'created':             resource.get('created', '') or resource.get('issued', ''),
             'original_identifier': resource.get('original_identifier', ''),
         }
