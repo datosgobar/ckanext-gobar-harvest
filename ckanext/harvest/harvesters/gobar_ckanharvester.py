@@ -270,9 +270,13 @@ class GobArCKANHarvester(CKANHarvester):
             'author_email': 'dataset_publisher_mbox',
             'url':          'dataset_landingPage'
         }
+        # Solo se renombra si el campo v1 trae valor y el destino está vacío:
+        # catálogos con el esquema nuevo (ej. datos.energia.gob.ar) mandan
+        # dataset_publisher_name cargado y author=None, y no hay que pisarlo.
         for src, dst in ANDINO_V1_DATASET_CKAN_MAP.items():
-            if src in package_dict:
-                package_dict[dst] = package_dict.pop(src)
+            value = package_dict.pop(src, None)
+            if value and not package_dict.get(dst):
+                package_dict[dst] = value
 
         # 2. Promover extras relevantes a campos de primer nivel
         EXTRAS_TO_FIELDS = {
